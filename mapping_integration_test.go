@@ -2,6 +2,7 @@ package minify_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -169,6 +170,80 @@ func TestMinifyMappedJSMatchesBytes(t *testing.T) {
 	out2, err := m.Bytes("application/javascript", append([]byte(nil), src...))
 	test.Error(t, err)
 	test.Bytes(t, buf.Bytes(), out2)
+}
+
+func TestSourceMapJSRealMinify(t *testing.T) {
+	m := commonM()
+	src := []byte("" +
+		"function greet(name) {\n" +
+		"  return 'hi ' + name + name;\n" +
+		"}\n" +
+		"greet('world');\n")
+	out, ix, err := m.BytesMapped("application/javascript", src)
+	test.Error(t, err)
+
+	raw, err := ix.SourceMap(src, out, minify.SourceMapOptions{
+		File:           "greet.min.js",
+		Source:         "greet.js",
+		IncludeContent: true,
+	})
+	test.Error(t, err)
+	if !json.Valid(raw) {
+		t.Fatalf("invalid source map JSON: %s", raw)
+	}
+	var doc struct {
+		Version  int      `json:"version"`
+		Sources  []string `json:"sources"`
+		Names    []string `json:"names"`
+		Mappings string   `json:"mappings"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Version != 3 || doc.Mappings == "" || len(doc.Sources) != 1 {
+		t.Fatalf("bad envelope: %+v", doc)
+	}
+	if len(doc.Names) != 0 {
+		t.Fatalf("names should be empty: %v", doc.Names)
+	}
+
+	a := ix.AuditSegments(src, out)
+	if a.GenIssues > 0 || a.ExactOverlaps > 0 {
+		t.Fatalf("audit:\n%s", a.Report)
+	}
+	t.Logf("out=%q coverage=%.4f", out, ix.Coverage())
+}
+
+func TestSourceMapLargeSingleLine(t *testing.T) {
+	// Regression for quadratic UTF-16 column scanning on large single-line minified
+	// output and on large single-line original JS with out-of-order writes.
+	m := commonM()
+	cssSrc, err := os.ReadFile(filepath.Join("_benchmarks", "sample_gumby.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cssOut, cssIx, err := m.BytesMapped("text/css", cssSrc)
+	test.Error(t, err)
+	raw, err := cssIx.SourceMap(cssSrc, cssOut, minify.SourceMapOptions{File: "gumby.min.css", Source: "gumby.css"})
+	test.Error(t, err)
+	if !json.Valid(raw) {
+		t.Fatalf("invalid source map JSON")
+	}
+
+	// Already-minified single-line JS input with hoisted declarations.
+	jsSrc, err := os.ReadFile(filepath.Join("_benchmarks", "sample_moment.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	singleLineJS, err := m.Bytes("application/javascript", append([]byte(nil), jsSrc...))
+	test.Error(t, err)
+	jsOut, jsIx, err := m.BytesMapped("application/javascript", singleLineJS)
+	test.Error(t, err)
+	rawJS, err := jsIx.SourceMap(singleLineJS, jsOut, minify.SourceMapOptions{File: "moment.min.js", Source: "moment.js"})
+	test.Error(t, err)
+	if !json.Valid(rawJS) {
+		t.Fatalf("invalid JS source map JSON")
+	}
 }
 
 // --- benchmarks corpus ---
